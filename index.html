@@ -16,9 +16,91 @@ Example:
 </section>
 <div class="hint">Catalog source for both PINKORI clients. Add or edit games by changing this HTML file in the game repository and committing it. Set <code>data-featured="true"</code> for Recommended For You and <code>data-chart="true"</code> for Top Charts. A game can appear in both sections.</div>
 </main><script>
-const entries=[...document.querySelectorAll(".pinkori-game")];
-document.getElementById("gameCount").textContent=entries.length+" games";
-const grid=document.getElementById("games");
-if(!entries.length){const empty=document.createElement("div");empty.className="empty";empty.textContent="No games have been added to the catalog yet.";grid.append(empty);}
-else entries.forEach(entry=>{const card=document.createElement("article");card.className="game";const image=entry.querySelector(".pinkori-image");if(image){const clone=image.cloneNode(true);clone.className="cover";card.append(clone);}const info=document.createElement("div");info.className="info";const title=document.createElement("h2");title.className="title";const gameTitle=entry.querySelector(".pinkori-title")?.textContent.trim()||"";if(gameTitle){title.textContent=gameTitle;}else{title.classList.add("skeleton-title");title.setAttribute("aria-label","Game title loading");}const developer=document.createElement("div");developer.className="dev";developer.textContent=entry.querySelector(".pinkori-developer")?.textContent.trim()||"";const description=document.createElement("p");description.className="description";description.textContent=entry.querySelector(".pinkori-description")?.textContent.trim()||"";const tags=document.createElement("div");tags.className="stats";["genre","rating","maturity"].forEach(key=>{const value=entry.dataset[key];if(value){const tag=document.createElement("span");tag.className="tag";tag.textContent=key==="rating"?value+"% rating":value;tags.append(tag);}});info.append(title,developer,description,tags);card.append(info);grid.append(card);});
+const PUBLIC_CATALOG_URL = "https://pinkoristudio.vercel.app/api/public-experiences";
+const grid = document.getElementById("games");
+const count = document.getElementById("gameCount");
+
+function makeCatalogEntry(game) {
+  const entry = document.createElement("article");
+  entry.className = "pinkori-game";
+  entry.dataset.id = String(game.id || "");
+  entry.dataset.featured = game.featured ? "true" : "false";
+  entry.dataset.chart = game.chart ? "true" : "false";
+  entry.dataset.maturity = game.maturity || "Not rated";
+  entry.dataset.rating = game.rating || "";
+  const image = document.createElement("img");
+  image.className = "pinkori-image";
+  image.src = game.image || "https://pinkori-cdn.vercel.app/logogame.png";
+  image.alt = game.title || "Game cover";
+  const title = document.createElement("h2");
+  title.className = "pinkori-title";
+  title.textContent = game.title || "Untitled experience";
+  const developer = document.createElement("div");
+  developer.className = "pinkori-developer";
+  developer.textContent = game.developer || "PINKORI Creator";
+  const description = document.createElement("p");
+  description.className = "pinkori-description";
+  description.textContent = game.description || "";
+  entry.append(image, title, developer, description);
+  return entry;
+}
+
+function renderCard(entry) {
+  const card = document.createElement("article");
+  card.className = "game";
+  const image = entry.querySelector(".pinkori-image");
+  const cover = document.createElement("img");
+  cover.className = "cover";
+  cover.src = image?.getAttribute("src") || "https://pinkori-cdn.vercel.app/logogame.png";
+  cover.alt = image?.alt || "";
+  cover.onerror = () => { cover.onerror = null; cover.src = "https://pinkori-cdn.vercel.app/logogame.png"; };
+  card.append(cover);
+  const info = document.createElement("div");
+  info.className = "info";
+  const title = document.createElement("h2");
+  title.className = "title";
+  title.textContent = entry.querySelector(".pinkori-title")?.textContent.trim() || "";
+  const developer = document.createElement("div");
+  developer.className = "dev";
+  developer.textContent = "Created by " + (entry.querySelector(".pinkori-developer")?.textContent.trim() || "PINKORI Creator");
+  const description = document.createElement("p");
+  description.className = "description";
+  description.textContent = entry.querySelector(".pinkori-description")?.textContent.trim() || "";
+  const tags = document.createElement("div");
+  tags.className = "stats";
+  const maturity = entry.dataset.maturity || "Not rated";
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = "Maturity: " + maturity;
+  tags.append(tag);
+  info.append(title, developer, description, tags);
+  card.append(info);
+  return card;
+}
+
+async function loadPublicGames() {
+  grid.replaceChildren();
+  try {
+    const response = await fetch(PUBLIC_CATALOG_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error("Catalog request failed");
+    const result = await response.json();
+    const games = Array.isArray(result.experiences) ? result.experiences : [];
+    count.textContent = games.length + " games";
+    if (!games.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No public games have been published yet.";
+      grid.append(empty);
+      return;
+    }
+    games.forEach(game => grid.append(renderCard(makeCatalogEntry(game))));
+  } catch (error) {
+    count.textContent = "Catalog unavailable";
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "Could not load public games. Please try again later.";
+    grid.append(empty);
+  }
+}
+loadPublicGames();
 </script></body></html>
