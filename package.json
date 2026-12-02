@@ -1,0 +1,12 @@
+{
+  "name": "pinkori-game-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PINKORI multiplayer room and realtime state server",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}
