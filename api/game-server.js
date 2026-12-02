@@ -1,0 +1,268 @@
+const http = require("http");
+const crypto = require("crypto");
+const { WebSocketServer, WebSocket } = require("ws");
+
+const REDIS_URL = process.env.PINKORI_KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const REDIS_TOKEN = process.env.PINKORI_KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+
+const ROOM_LIMIT = 50;
+const PLAYER_TTL_SECONDS = 25;
+const PLAYER_TTL_MS = PLAYER_TTL_SECONDS * 1000;
+const SNAPSHOT_INTERVAL_MS = 700;
+const MAX_MESSAGE_BYTES = 8192;
+const rooms = new Map();
+
+const server = http.createServer((req, res) => {
+  res.statusCode = 404;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify({ error: "Not found. Use the WebSocket endpoint." }));
+});
+
+const wss = new WebSocketServer({
+  server,
+  path: "/api/game-server",
+  maxPayload: MAX_MESSAGE_BYTES
+});
+
+function send(socket, payload) {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(payload));
+  }
+}
+
+function validId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value);
+}
+
+function cleanName(value) {
+  if (typeof value !== "string") return "PINKORI Player";
+  const name = value.replace(/[<>\u0000-\u001F]/g, "").trim().slice(0, 30);
+  return name || "PINKORI Player";
+}
+
+function redisKey(roomId, suffix) {
+  return "pinkori:multiplayer:room:" + roomId + ":" + suffix;
+}
+
+async function redis(command) {
+  if (!REDIS_URL || !REDIS_TOKEN) throw new Error("Redis is not configured");
+  const response = await fetch(REDIS_URL, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + REDIS_TOKEN,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(command)
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.error) throw new Error("Redis command failed");
+  return payload.result;
+}
+
+async function redisPipeline(commands) {
+  if (!REDIS_URL || !REDIS_TOKEN) throw new Error("Redis is not configured");
+  const response = await fetch(REDIS_URL.replace(/\/$/, "") + "/pipeline", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + REDIS_TOKEN,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(commands)
+  });
+  const payload = await response.json();
+  if (!response.ok || !Array.isArray(payload) || payload.some(item => item.error)) {
+    throw new Error("Redis pipeline failed");
+  }
+  return payload.map(item => item.result);
+}
+
+function sanitizeState(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const state = {};
+  for (const key of ["x", "y", "z", "rotation", "rotationX", "rotationY", "rotationZ"]) {
+    const number = Number(value[key]);
+    if (Number.isFinite(number) && Math.abs(number) <= 1000000) state[key] = number;
+  }
+  if (typeof value.animation === "string") {
+    state.animation = value.animation.slice(0, 32);
+  }
+  if (typeof value.action === "string") {
+    state.action = value.action.slice(0, 32);
+  }
+  return state;
+}
+
+async function writePlayer(player) {
+  const now = Date.now();
+  const presenceKey = redisKey(player.roomId, "presence");
+  const playerKey = redisKey(player.roomId, "player:" + player.id);
+  await redisPipeline([
+    ["SET", playerKey, JSON.stringify({
+      id: player.id,
+      name: player.name,
+      state: player.state,
+      updatedAt: now
+    }), "EX", String(PLAYER_TTL_SECONDS)],
+    ["ZADD", presenceKey, String(now), player.id],
+    ["ZREMRANGEBYSCORE", presenceKey, "-inf", String(now - PLAYER_TTL_MS)]
+  ]);
+}
+
+async function removePlayer(player) {
+  try {
+    await redisPipeline([
+      ["DEL", redisKey(player.roomId, "player:" + player.id)],
+      ["ZREM", redisKey(player.roomId, "presence"), player.id]
+    ]);
+  } catch (error) {
+    console.error("PINKORI player cleanup failed:", error);
+  }
+}
+
+async function getRoomSnapshot(roomId) {
+  const now = Date.now();
+  const presenceKey = redisKey(roomId, "presence");
+  const ids = await redisPipeline([
+    ["ZREMRANGEBYSCORE", presenceKey, "-inf", String(now - PLAYER_TTL_MS)],
+    ["ZRANGE", presenceKey, "0", String(ROOM_LIMIT - 1)]
+  ]);
+  const playerIds = Array.isArray(ids[1]) ? ids[1] : [];
+  if (!playerIds.length) return [];
+
+  const records = await redisPipeline(playerIds.map(id => [
+    "GET", redisKey(roomId, "player:" + id)
+  ]));
+
+  return records.map(raw => {
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch (_) { return null; }
+  }).filter(Boolean);
+}
+
+async function broadcastRoom(roomId) {
+  const room = rooms.get(roomId);
+  if (!room || room.sockets.size === 0) return;
+
+  try {
+    const players = await getRoomSnapshot(roomId);
+    const message = JSON.stringify({
+      type: "room:snapshot",
+      roomId,
+      players,
+      serverTime: Date.now()
+    });
+    for (const socket of room.sockets) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(message);
+    }
+  } catch (error) {
+    console.error("PINKORI room sync failed:", error);
+    for (const socket of room.sockets) {
+      send(socket, { type: "server:error", code: "STORAGE_UNAVAILABLE", message: "Game state is temporarily unavailable." });
+    }
+  }
+}
+
+async function pollRooms() {
+  for (const [roomId, room] of rooms) {
+    if (!room.sockets.size) continue;
+    await broadcastRoom(roomId);
+  }
+}
+
+const pollTimer = setInterval(() => {
+  pollRooms().catch(error => console.error("PINKORI multiplayer polling failed:", error));
+}, SNAPSHOT_INTERVAL_MS);
+if (typeof pollTimer.unref === "function") pollTimer.unref();
+
+wss.on("connection", async (socket, request) => {
+  const url = new URL(request.url, "https://pinkori-game.vercel.app");
+  const roomId = url.searchParams.get("roomId") || "";
+  if (!validId(roomId)) {
+    send(socket, { type: "server:error", code: "INVALID_ROOM", message: "A valid roomId is required." });
+    return socket.close(1008, "Invalid room");
+  }
+  if (!REDIS_URL || !REDIS_TOKEN) {
+    send(socket, { type: "server:error", code: "SERVER_NOT_CONFIGURED", message: "Game server storage is not configured." });
+    return socket.close(1011, "Server not configured");
+  }
+
+  const room = rooms.get(roomId) || { sockets: new Set() };
+  rooms.set(roomId, room);
+
+  const player = {
+    id: crypto.randomUUID().replace(/-/g, ""),
+    roomId,
+    name: cleanName(url.searchParams.get("name")),
+    state: {}
+  };
+  socket.pinkoriPlayer = player;
+  socket.messageWindowStarted = Date.now();
+  socket.messageCount = 0;
+  room.sockets.add(socket);
+
+  try {
+    await writePlayer(player);
+    send(socket, {
+      type: "server:ready",
+      roomId,
+      playerId: player.id,
+      playerName: player.name,
+      maxPlayers: ROOM_LIMIT,
+      reconnectAfterSeconds: 240
+    });
+    await broadcastRoom(roomId);
+  } catch (error) {
+    console.error("PINKORI player join failed:", error);
+    send(socket, { type: "server:error", code: "JOIN_FAILED", message: "Could not join this game room." });
+    socket.close(1011, "Join failed");
+    room.sockets.delete(socket);
+    return;
+  }
+
+  socket.on("message", async raw => {
+    const now = Date.now();
+    if (now - socket.messageWindowStarted >= 1000) {
+      socket.messageWindowStarted = now;
+      socket.messageCount = 0;
+    }
+    socket.messageCount += 1;
+    if (socket.messageCount > 30) {
+      send(socket, { type: "server:error", code: "RATE_LIMITED", message: "Too many updates." });
+      return;
+    }
+
+    let message;
+    try { message = JSON.parse(raw.toString()); } catch (_) { return; }
+    if (!message || typeof message !== "object") return;
+
+    if (message.type === "player:update") {
+      player.state = sanitizeState(message.state);
+      try {
+        await writePlayer(player);
+      } catch (error) {
+        console.error("PINKORI player update failed:", error);
+        send(socket, { type: "server:error", code: "UPDATE_FAILED", message: "Could not save player state." });
+      }
+    } else if (message.type === "player:ping") {
+      try { await writePlayer(player); } catch (_) {}
+      send(socket, { type: "server:pong", serverTime: Date.now() });
+    }
+  });
+
+  socket.on("close", async () => {
+    room.sockets.delete(socket);
+    await removePlayer(player);
+    if (!room.sockets.size) rooms.delete(roomId);
+    else await broadcastRoom(roomId);
+  });
+
+  socket.on("error", error => {
+    console.error("PINKORI WebSocket client error:", error);
+  });
+});
+
+wss.on("error", error => {
+  console.error("PINKORI WebSocket server error:", error);
+});
+
+module.exports = server;
