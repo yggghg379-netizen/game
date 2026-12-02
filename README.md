@@ -1,13 +1,71 @@
-# PINKORI Games Catalog
+# PINKORI Games Catalog and Multiplayer Server
 
-This repository is the shared HTML catalog for the PINKORI Web Client and Mobile Client.
+This repository hosts the public PINKORI game catalog and the realtime multiplayer room server used by PINKORI game clients.
 
-## How it works
+## Public game catalog
 
 - The catalog is the root `index.html` page.
-- Each game is stored as an HTML `<article class="pinkori-game">` element.
-- Both clients download this HTML page, read its game elements, and build their game cards and details from them.
-- There is no games JSON file and no API endpoint. `vercel.json` only adds the cross-origin response headers needed by the two clients.
+- Public games are loaded from PINKORI Studio at `https://pinkoristudio.vercel.app/api/public-experiences`.
+- The Web Client and Mobile Client can read the catalog without exposing server credentials.
+
+## Multiplayer server
+
+The server runs on Vercel Functions with Fluid Compute and WebSocket support. Upstash Redis stores player presence and the latest player state, so players connected to different function instances can still see the same room state.
+
+### Required Vercel environment variables
+
+Configure these in the Vercel project connected to this repository:
+
+- `PINKORI_KV_REST_API_URL`
+- `PINKORI_KV_REST_API_TOKEN`
+
+The server also accepts the existing Upstash names `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Use the same existing PINKORI Upstash database. Do not create a new database. Never put the token in browser code.
+
+### Endpoints
+
+- `GET /api/game-health` checks whether the server can reach Upstash Redis.
+- `wss://pinkori-game.vercel.app/api/game-server?roomId=EXPERIENCE_ID&name=Player` opens a multiplayer room.
+
+The server assigns a temporary player ID, keeps presence for 25 seconds after the last update, and supports up to 50 active players per room in this initial version. WebSocket connections are expected to reconnect periodically; clients should reconnect with backoff and request a fresh room snapshot.
+
+### WebSocket protocol
+
+After connecting, the client receives:
+
+```json
+{
+  "type": "server:ready",
+  "roomId": "EXPERIENCE_ID",
+  "playerId": "temporary-server-id",
+  "playerName": "Player",
+  "maxPlayers": 50,
+  "reconnectAfterSeconds": 240
+}
+```
+
+Send player state updates:
+
+```json
+{
+  "type": "player:update",
+  "state": {
+    "x": 1,
+    "y": 0,
+    "z": 2,
+    "rotation": 90,
+    "animation": "walk"
+  }
+}
+```
+
+The server broadcasts `room:snapshot` messages containing the current players and their states. Send `{"type":"player:ping"}` periodically to refresh presence if the player is idle.
+
+### Important implementation notes
+
+- The current endpoint creates temporary guest sessions. PINKORI account authentication and verified display names must be connected before treating player IDs as trusted account identities.
+- This server synchronizes room membership and player state. The actual game simulation and rendering still run in each game's client.
+- Vercel closes WebSocket connections at the Function duration limit, so clients must reconnect and restore their room state.
+- Redis credentials are server-side only.
 
 ## Add a game
 
@@ -37,4 +95,4 @@ Add an article inside the `<section id="games">` element in `index.html`:
 </article>
 ```
 
-Use a unique `data-id` for every game. Set `data-featured="true"` to show a game in Recommended For You and `data-chart="true"` to show it in Top Charts. A game can appear in both sections. The number of cards is determined by the number of matching HTML entries.
+Use a unique `data-id` for every game. Set `data-featured="true"` to show a game in Recommended For You and `data-chart="true"` to show it in Top Charts.
