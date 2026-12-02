@@ -201,6 +201,17 @@ wss.on("connection", async (socket, request) => {
   room.sockets.add(socket);
 
   try {
+    const capacity = await redisPipeline([
+      ["ZREMRANGEBYSCORE", redisKey(roomId, "presence"), "-inf", String(Date.now() - PLAYER_TTL_MS)],
+      ["ZCARD", redisKey(roomId, "presence")]
+    ]);
+    if (Number(capacity[1]) >= ROOM_LIMIT) {
+      room.sockets.delete(socket);
+      if (!room.sockets.size) rooms.delete(roomId);
+      send(socket, { type: "server:error", code: "ROOM_FULL", message: "This game room is full." });
+      return socket.close(1013, "Room full");
+    }
+
     await writePlayer(player);
     send(socket, {
       type: "server:ready",
