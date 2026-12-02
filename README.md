@@ -28,6 +28,35 @@ The server also accepts the existing Upstash names `UPSTASH_REDIS_REST_URL` and 
 
 The server assigns a temporary player ID, keeps presence for 25 seconds after the last update, and supports up to 50 active players per room in this initial version. WebSocket connections are expected to reconnect periodically; clients should reconnect with backoff and request a fresh room snapshot.
 
+### Browser client SDK
+
+The browser helper is available at `/multiplayer-client.js`:
+
+```html
+<script src="https://pinkori-game.vercel.app/multiplayer-client.js"></script>
+<script>
+  const multiplayer = new PinkoriMultiplayer({
+    roomId: "EXPERIENCE_ID",
+    name: "Player"
+  });
+
+  multiplayer.addEventListener("snapshot", event => {
+    // event.detail.players contains the players currently in this room.
+    console.log(event.detail.players);
+  });
+
+  multiplayer.connect();
+
+  // Call when the local game character moves:
+  // multiplayer.updateState({ x: 1, y: 0, z: 2, rotation: 90 });
+
+  // Call when the player leaves the game:
+  // multiplayer.disconnect();
+</script>
+```
+
+The helper reconnects automatically, sends presence pings, and reconnects before the Vercel Function's maximum connection duration.
+
 ### WebSocket protocol
 
 After connecting, the client receives:
