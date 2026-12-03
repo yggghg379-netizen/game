@@ -100,6 +100,8 @@ async function writePlayer(player) {
     ["SET", playerKey, JSON.stringify({
       id: player.id,
       name: player.name,
+      discordId: player.discordId || "",
+      avatar: player.avatar || "",
       state: player.state,
       updatedAt: now
     }), "EX", String(PLAYER_TTL_SECONDS)],
@@ -193,6 +195,8 @@ wss.on("connection", async (socket, request) => {
     id: crypto.randomUUID().replace(/-/g, ""),
     roomId,
     name: cleanName(url.searchParams.get("name")),
+    discordId: /^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "") ? url.searchParams.get("discordId") : "",
+    avatar: /^[A-Za-z0-9_]{1,128}$/.test(url.searchParams.get("avatar") || "") ? url.searchParams.get("avatar") : "",
     state: {}
   };
   socket.pinkoriPlayer = player;
