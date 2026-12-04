@@ -177,9 +177,8 @@ async function broadcastRoom(roomId) {
     }
   } catch (error) {
     console.error("PINKORI room sync failed:", error);
-    for (const socket of room.sockets) {
-      send(socket, { type: "server:error", code: "STORAGE_UNAVAILABLE", message: "Game state is temporarily unavailable." });
-    }
+    // A temporary Redis snapshot failure is recoverable. Keep sockets connected
+    // and let the next snapshot poll retry instead of forcing clients into Error 279.
   }
 }
 
@@ -292,7 +291,8 @@ wss.on("connection", async (socket, request) => {
         await writePlayer(player);
       } catch (error) {
         console.error("PINKORI player update failed:", error);
-        send(socket, { type: "server:error", code: "UPDATE_FAILED", message: "Could not save player state." });
+        // Player state writes are retried by subsequent updates/heartbeats; do not
+        // disconnect the player for a transient Redis write failure.
       }
     } else if (message.type === "player:ping") {
       try {
