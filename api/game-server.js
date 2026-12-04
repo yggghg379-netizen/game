@@ -218,7 +218,7 @@ wss.on("connection", async (socket, request) => {
     avatar: /^[A-Za-z0-9_]{1,128}$/.test(url.searchParams.get("avatar") || "") ? url.searchParams.get("avatar") : "",
     state: {},
     sessionId: crypto.randomUUID().replace(/-/g, ""),
-    accountSessionKey: accountSessionKey(/^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "") ? "discord:" + url.searchParams.get("discordId") : "username:" + cleanName(url.searchParams.get("name")).toLowerCase())
+    accountSessionKey: accountSessionKey("username:" + cleanName(url.searchParams.get("name")).toLowerCase())
   };
   socket.pinkoriPlayer = player;
   socket.messageWindowStarted = Date.now();
