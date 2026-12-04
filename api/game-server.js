@@ -249,7 +249,25 @@ wss.on("connection", async (socket, request) => {
       return socket.close(1013, "Room full");
     }
 
-    await redis(["SET", player.accountSessionKey, player.sessionId, "EX", String(ACCOUNT_SESSION_TTL_SECONDS)]);
+    // Claim the account session atomically. Never overwrite another live session:
+    // doing so would evict the first player instead of rejecting the duplicate login.
+    const claimedSession = await redis([
+      "SET", player.accountSessionKey, player.sessionId,
+      "EX", String(ACCOUNT_SESSION_TTL_SECONDS), "NX"
+    ]);
+    if (claimedSession !== "OK") {
+      room.sockets.delete(socket);
+      if (!room.sockets.size) rooms.delete(roomId);
+      send(socket, {
+        type: "server:error",
+        code: "ACCOUNT_ALREADY_PLAYING",
+        errorCode: 276,
+        message: "This account is already playing on another device."
+      });
+      socket.close(4001, "Account already playing on another device");
+      return;
+    }
+
     await writePlayer(player);
     socket.accountSessionTimer = setInterval(async () => {
       if (socket.readyState !== WebSocket.OPEN) return;
