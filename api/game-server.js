@@ -7,6 +7,8 @@ const REDIS_TOKEN = process.env.PINKORI_KV_REST_API_TOKEN || process.env.UPSTASH
 
 const ROOM_LIMIT = 50;
 const PLAYER_TTL_SECONDS = 25;
+const ACCOUNT_SESSION_TTL_SECONDS = 30;
+const ACCOUNT_SESSION_CHECK_MS = 1000;
 const PLAYER_TTL_MS = PLAYER_TTL_SECONDS * 1000;
 const SNAPSHOT_INTERVAL_MS = 700;
 const MAX_MESSAGE_BYTES = 8192;
@@ -42,6 +44,23 @@ function cleanName(value) {
 
 function redisKey(roomId, suffix) {
   return "pinkori:multiplayer:room:" + roomId + ":" + suffix;
+}
+
+function accountSessionKey(accountId) {
+  return "pinkori:multiplayer:account-session:" + crypto.createHash("sha256").update(accountId).digest("hex");
+}
+
+async function releaseAccountSession(key, sessionId) {
+  if (!key || !sessionId) return;
+  try {
+    await redis(["EVAL", "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end", "1", key, sessionId]);
+  } catch (error) {
+    console.error("PINKORI account session cleanup failed:", error);
+  }
+}
+
+async function refreshAccountSession(player) {
+  return redis(["EVAL", "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end", "1", player.accountSessionKey, player.sessionId, String(ACCOUNT_SESSION_TTL_SECONDS)]);
 }
 
 async function redis(command) {
@@ -197,7 +216,9 @@ wss.on("connection", async (socket, request) => {
     name: cleanName(url.searchParams.get("name")),
     discordId: /^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "") ? url.searchParams.get("discordId") : "",
     avatar: /^[A-Za-z0-9_]{1,128}$/.test(url.searchParams.get("avatar") || "") ? url.searchParams.get("avatar") : "",
-    state: {}
+    state: {},
+    sessionId: crypto.randomUUID().replace(/-/g, ""),
+    accountSessionKey: accountSessionKey(/^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "") ? "discord:" + url.searchParams.get("discordId") : "username:" + cleanName(url.searchParams.get("name")).toLowerCase())
   };
   socket.pinkoriPlayer = player;
   socket.messageWindowStarted = Date.now();
@@ -216,7 +237,21 @@ wss.on("connection", async (socket, request) => {
       return socket.close(1013, "Room full");
     }
 
+    await redis(["SET", player.accountSessionKey, player.sessionId, "EX", String(ACCOUNT_SESSION_TTL_SECONDS)]);
     await writePlayer(player);
+    socket.accountSessionTimer = setInterval(async () => {
+      if (socket.readyState !== WebSocket.OPEN) return;
+      try {
+        const activeSession = await redis(["GET", player.accountSessionKey]);
+        if (activeSession !== player.sessionId) {
+          send(socket, { type: "server:error", code: "ACCOUNT_ALREADY_PLAYING", errorCode: 276, message: "This account is already playing on another device." });
+          socket.close(4001, "Account already playing on another device");
+        }
+      } catch (error) {
+        console.error("PINKORI account session check failed:", error);
+      }
+    }, ACCOUNT_SESSION_CHECK_MS);
+    if (typeof socket.accountSessionTimer.unref === "function") socket.accountSessionTimer.unref();
     send(socket, {
       type: "server:ready",
       roomId,
@@ -228,6 +263,7 @@ wss.on("connection", async (socket, request) => {
     await broadcastRoom(roomId);
   } catch (error) {
     console.error("PINKORI player join failed:", error);
+    await releaseAccountSession(player.accountSessionKey, player.sessionId);
     send(socket, { type: "server:error", code: "JOIN_FAILED", message: "Could not join this game room." });
     socket.close(1011, "Join failed");
     room.sockets.delete(socket);
@@ -259,13 +295,23 @@ wss.on("connection", async (socket, request) => {
         send(socket, { type: "server:error", code: "UPDATE_FAILED", message: "Could not save player state." });
       }
     } else if (message.type === "player:ping") {
-      try { await writePlayer(player); } catch (_) {}
+      try {
+        const refreshed = await refreshAccountSession(player);
+        if (!Number(refreshed)) {
+          send(socket, { type: "server:error", code: "ACCOUNT_ALREADY_PLAYING", errorCode: 276, message: "This account is already playing on another device." });
+          socket.close(4001, "Account already playing on another device");
+          return;
+        }
+        await writePlayer(player);
+      } catch (_) {}
       send(socket, { type: "server:pong", serverTime: Date.now() });
     }
   });
 
   socket.on("close", async () => {
+    if (socket.accountSessionTimer) clearInterval(socket.accountSessionTimer);
     room.sockets.delete(socket);
+    await releaseAccountSession(player.accountSessionKey, player.sessionId);
     await removePlayer(player);
     if (!room.sockets.size) rooms.delete(roomId);
     else await broadcastRoom(roomId);
