@@ -214,10 +214,17 @@ wss.on("connection", async (socket, request) => {
     roomId,
     name: cleanName(url.searchParams.get("name")),
     discordId: /^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "") ? url.searchParams.get("discordId") : "",
+    accountId: /^[A-Za-z0-9_-]{20,100}$/.test(url.searchParams.get("accountId") || "") ? url.searchParams.get("accountId") : "",
     avatar: /^[A-Za-z0-9_]{1,128}$/.test(url.searchParams.get("avatar") || "") ? url.searchParams.get("avatar") : "",
     state: {},
     sessionId: crypto.randomUUID().replace(/-/g, ""),
-    accountSessionKey: accountSessionKey("username:" + cleanName(url.searchParams.get("name")).toLowerCase())
+    accountSessionKey: accountSessionKey(
+      /^[0-9]{17,20}$/.test(url.searchParams.get("discordId") || "")
+        ? "discord:" + url.searchParams.get("discordId")
+        : /^[A-Za-z0-9_-]{20,100}$/.test(url.searchParams.get("accountId") || "")
+          ? "local:" + url.searchParams.get("accountId")
+          : "unidentified:" + crypto.randomUUID()
+    )
   };
   socket.pinkoriPlayer = player;
   socket.messageWindowStarted = Date.now();
