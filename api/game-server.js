@@ -60,7 +60,13 @@ async function releaseAccountSession(key, sessionId) {
 }
 
 async function refreshAccountSession(player) {
-  return redis(["EVAL", "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end", "1", player.accountSessionKey, player.sessionId, String(ACCOUNT_SESSION_TTL_SECONDS)]);
+  // A missing/expired key is not proof that another device took over.
+  // Reclaim it atomically when it is empty; reject only a different active token.
+  const script = "local current = redis.call('GET', KEYS[1]); " +
+    "if current == ARGV[1] then return redis.call('EXPIRE', KEYS[1], ARGV[2]); end; " +
+    "if not current then local created = redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2], 'NX'); " +
+    "if created then return 1; end; end; return 0";
+  return redis(["EVAL", script, "1", player.accountSessionKey, player.sessionId, String(ACCOUNT_SESSION_TTL_SECONDS)]);
 }
 
 async function redis(command) {
@@ -248,8 +254,8 @@ wss.on("connection", async (socket, request) => {
     socket.accountSessionTimer = setInterval(async () => {
       if (socket.readyState !== WebSocket.OPEN) return;
       try {
-        const activeSession = await redis(["GET", player.accountSessionKey]);
-        if (activeSession !== player.sessionId) {
+        const stillOwnsSession = await refreshAccountSession(player);
+        if (!Number(stillOwnsSession)) {
           send(socket, { type: "server:error", code: "ACCOUNT_ALREADY_PLAYING", errorCode: 276, message: "This account is already playing on another device." });
           socket.close(4001, "Account already playing on another device");
         }
