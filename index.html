@@ -7,7 +7,7 @@
 <section class="grid" id="games">
 <!-- Add one article for each game. Both clients read these HTML elements directly.
 Example:
-<article class="pinkori-game" data-id="game-example" data-featured="true" data-chart="true" data-rating="75" data-active="1.2K" data-visits="52.4K" data-maturity="Minimal" data-genre="Adventure" data-created="Nov 2026" data-updated="Nov 2026" data-voice-chat="Supported" data-camera="Not Supported" data-servers="Available" data-play-url="https://example.com/play">
+<article class="pinkori-game" data-id="game-example" data-featured="true" data-chart="true" data-active="1.2K" data-visits="52.4K" data-maturity="Minimal" data-genre="Adventure" data-created="Nov 2026" data-updated="Nov 2026" data-voice-chat="Supported" data-camera="Not Supported" data-servers="Available" data-play-url="https://example.com/play">
 <img class="pinkori-image" src="https://example.com/cover.jpg" alt=""><h2 class="pinkori-title">Game title</h2><div class="pinkori-developer">Developer name</div><p class="pinkori-description">Full game description.</p></article>
 -->
 <article class="pinkori-game" data-id="skeleton-test-01" data-featured="true" data-chart="true">
@@ -28,7 +28,6 @@ function makeCatalogEntry(game) {
   entry.dataset.chart = game.chart ? "true" : "false";
   entry.dataset.maturity = game.maturity || "Not rated";
   entry.dataset.genre = game.genre || "";
-  entry.dataset.rating = game.rating || "";
   const image = document.createElement("img");
   image.className = "pinkori-image";
   image.src = game.image || "https://pinkori-cdn.vercel.app/logogame.png";
