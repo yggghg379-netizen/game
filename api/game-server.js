@@ -316,6 +316,26 @@ wss.on("connection", async (socket, request) => {
     try { message = JSON.parse(raw.toString()); } catch (_) { return; }
     if (!message || typeof message !== "object") return;
 
+    if (message.type === "chat:send") {
+      const text = String(message.text || "").replace(/[\\u0000-\\u001F\\u007F]/g, " ").trim().slice(0, 180);
+      if (!text) return;
+      const chatNow = Date.now();
+      if (socket.pinkoriChatLastSent && chatNow - socket.pinkoriChatLastSent < 700) return;
+      socket.pinkoriChatLastSent = chatNow;
+      const packet = JSON.stringify({
+        type: "chat:message",
+        roomId,
+        playerId: player.id,
+        name: player.name,
+        text,
+        timestamp: chatNow
+      });
+      for (const peer of room.sockets) {
+        if (peer.readyState === WebSocket.OPEN) peer.send(packet);
+      }
+      return;
+    }
+
     if (message.type === "player:update") {
       player.state = sanitizeState(message.state);
       try {
