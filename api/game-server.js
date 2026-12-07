@@ -294,7 +294,7 @@ wss.on("connection", async (socket, request) => {
   } catch (error) {
     console.error("PINKORI player join failed:", error);
     await releaseAccountSession(player.accountSessionKey, player.sessionId);
-    send(socket, { type: "server:error", code: "JOIN_FAILED", message: "Could not join this game room." });
+    send(socket, { type: "server:error", code: "STORAGE_UNAVAILABLE", message: "Temporary game storage failure. Retrying connection." });
     socket.close(1011, "Join failed");
     room.sockets.delete(socket);
     return;
