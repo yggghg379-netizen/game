@@ -10,6 +10,7 @@
       this.endpoint = config.endpoint || "wss://pinkori-game.vercel.app/api/game-server";
       this.socket = null;
       this.playerId = null;
+      this.players = [];
       this.connected = false;
       this.closedByUser = false;
       this.retryDelay = 1000;
@@ -64,6 +65,9 @@
             }
           }, Math.max(60000, (Number(message.reconnectAfterSeconds) || 240) * 1000));
         } else if (message.type === "room:snapshot") {
+          this.players = Array.isArray(message.players) ? message.players : [];
+          message.playerCount = this.players.length;
+          message.maxPlayers = Number(message.maxPlayers) || 50;
           this.dispatchEvent(new CustomEvent("snapshot", { detail: message }));
         } else if (message.type === "server:error") {
           this.dispatchEvent(new CustomEvent("servererror", { detail: message }));
