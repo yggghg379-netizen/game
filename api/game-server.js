@@ -213,7 +213,7 @@ async function getRoomSnapshot(roomId) {
   const presenceKey = redisKey(roomId, "presence");
   const ids = await redisPipeline([
     ["ZREMRANGEBYSCORE", presenceKey, "-inf", String(now - PLAYER_TTL_MS)],
-    ["ZRANGE", presenceKey, "0", String(ROOM_LIMIT - 1)]
+    ["ZRANGE", presenceKey, "0", "-1"]
   ]);
   const playerIds = Array.isArray(ids[1]) ? ids[1] : [];
   if (!playerIds.length) return [];
@@ -225,7 +225,12 @@ async function getRoomSnapshot(roomId) {
   return records.map(raw => {
     if (!raw) return null;
     try { return JSON.parse(raw); } catch (_) { return null; }
-  }).filter(Boolean);
+  }).filter(player =>
+    player &&
+    typeof player.id === "string" &&
+    Number.isFinite(Number(player.updatedAt)) &&
+    Number(player.updatedAt) > now - PLAYER_TTL_MS
+  ).sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt)).slice(0, ROOM_LIMIT);
 }
 
 async function broadcastRoom(roomId) {
@@ -238,6 +243,8 @@ async function broadcastRoom(roomId) {
       type: "room:snapshot",
       roomId,
       players,
+      playerCount: players.length,
+      maxPlayers: ROOM_LIMIT,
       serverTime: Date.now()
     });
     for (const socket of room.sockets) {
